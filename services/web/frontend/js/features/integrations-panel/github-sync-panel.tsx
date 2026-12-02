@@ -7,6 +7,7 @@ import OLButton from '@/shared/components/ol/ol-button'
 import MaterialIcon from '@/shared/components/material-icon'
 import useAbortController from '@/shared/hooks/use-abort-controller'
 import { signalWithTimeout } from '@/utils/abort-signal'
+import { confirmGitHubSync } from './github-sync-confirmation.mjs'
 
 type GitHubSyncState = {
   linked: boolean
@@ -24,7 +25,7 @@ type GitHubSyncResult = {
   reloadRequired?: boolean
 }
 
-type GitHubSyncStatusResult = {
+export type GitHubSyncStatusResult = {
   syncStatus: 'clean' | 'local_changes' | 'remote_changes' | 'diverged'
   branch?: string
   lastSyncedCommit?: string
@@ -55,7 +56,7 @@ type ActionFeedback = {
 }
 
 const DEFAULT_BRANCH = 'main'
-const SAVE_BEFORE_PUSH_TIMEOUT_MS = 15000
+const SAVE_BEFORE_SYNC_TIMEOUT_MS = 15000
 
 const ERROR_MESSAGES: Record<string, string> = {
   github_sync_not_linked: '请先绑定 GitHub 仓库。',
@@ -63,7 +64,7 @@ const ERROR_MESSAGES: Record<string, string> = {
   invalid_branch: '分支名无效。',
   invalid_github_remote_url: '请输入有效的 GitHub 仓库地址。',
   invalid_proxy_url: '服务器 GitHub 代理配置无效，请联系管理员。',
-  local_changes_not_saved: '本地修改仍在保存中，请稍后再检查状态或推送。',
+  local_changes_not_saved: '本地修改仍在保存中，请稍后再同步。',
   remote_branch_not_found: 'GitHub 远端分支不存在，请检查绑定分支或先推送。',
   remote_has_new_commits:
     'GitHub 上有新的提交。请先拉取，或者勾选强制推送后再试。',
@@ -139,6 +140,7 @@ export default function GitHubSyncPanel() {
           }
         }
       } catch (error) {
+        setMessage(null)
         setError(errorMessage(error))
       } finally {
         setLoadingAction(null)
@@ -147,24 +149,29 @@ export default function GitHubSyncPanel() {
     [],
   )
 
+  const readGitStatus = useCallback(
+    async (statusToken: string) => {
+      setMessage('正在保存本地修改...')
+      await openDocs.awaitBufferedOps(
+        signalWithTimeout(signal, SAVE_BEFORE_SYNC_TIMEOUT_MS),
+      )
+      if (openDocs.hasUnsavedChanges()) {
+        throw new Error('local_changes_not_saved')
+      }
+      setMessage('正在检查 GitHub 状态...')
+      return await postJSON<GitHubSyncStatusResult>(`${endpoint}/status`, {
+        body: { token: statusToken || undefined },
+        signal,
+        swallowAbortError: false,
+      })
+    },
+    [endpoint, openDocs, signal],
+  )
+
   const runGitStatus = useCallback(
     (statusToken: string) => {
       void runAction('status', async () => {
-        setMessage('正在检查 GitHub 状态...')
-        await openDocs.awaitBufferedOps(
-          signalWithTimeout(signal, SAVE_BEFORE_PUSH_TIMEOUT_MS),
-        )
-        if (openDocs.hasUnsavedChanges()) {
-          throw new Error('local_changes_not_saved')
-        }
-        const result = await postJSON<GitHubSyncStatusResult>(
-          `${endpoint}/status`,
-          {
-            body: {
-              token: statusToken || undefined,
-            },
-          },
-        )
+        const result = await readGitStatus(statusToken)
         return {
           message: gitStatusMessage(result),
           changes: gitStatusChanges(result),
@@ -175,7 +182,28 @@ export default function GitHubSyncPanel() {
         }
       })
     },
-    [endpoint, openDocs, runAction, signal],
+    [readGitStatus, runAction],
+  )
+
+  const confirmSync = useCallback(
+    async (action: 'pull' | 'push') => {
+      const { confirmed, comparison } = await confirmGitHubSync({
+        action,
+        force,
+        getStatus: () => readGitStatus(token),
+        confirm: message => window.confirm(message),
+      })
+      if (comparison) {
+        setChangeTitle('当前与 GitHub 的文件差异')
+        setChanges(gitStatusChanges(comparison))
+        setChangesTruncated(
+          comparison.localChangesTruncated === true ||
+            comparison.remoteChangesTruncated === true,
+        )
+      }
+      return confirmed
+    },
+    [force, readGitStatus, token],
   )
 
   useEffect(() => {
@@ -242,6 +270,10 @@ export default function GitHubSyncPanel() {
 
   const handlePull = useCallback(() => {
     void runAction('pull', async () => {
+      if (!(await confirmSync('pull'))) {
+        return '已取消拉取，未替换项目文件。'
+      }
+      setMessage('正在从 GitHub 拉取...')
       const result = await postJSON<GitHubSyncResult>(`${endpoint}/pull`, {
         body: {
           token: token || undefined,
@@ -257,13 +289,16 @@ export default function GitHubSyncPanel() {
         reloadAfterMs: result.reloadRequired === false ? undefined : 5000,
       }
     })
-  }, [endpoint, loadState, runAction, token])
+  }, [confirmSync, endpoint, loadState, runAction, token])
 
   const handlePush = useCallback(() => {
     void runAction('push', async () => {
+      if (!(await confirmSync('push'))) {
+        return '已取消推送，未修改 GitHub 远端。'
+      }
       setMessage('正在保存本地修改...')
       await openDocs.awaitBufferedOps(
-        signalWithTimeout(signal, SAVE_BEFORE_PUSH_TIMEOUT_MS),
+        signalWithTimeout(signal, SAVE_BEFORE_SYNC_TIMEOUT_MS),
       )
       if (openDocs.hasUnsavedChanges()) {
         throw new Error('local_changes_not_saved')
@@ -288,7 +323,16 @@ export default function GitHubSyncPanel() {
         changesTruncated: result.changesTruncated,
       }
     })
-  }, [endpoint, force, loadState, openDocs, runAction, signal, token])
+  }, [
+    confirmSync,
+    endpoint,
+    force,
+    loadState,
+    openDocs,
+    runAction,
+    signal,
+    token,
+  ])
 
   const isBusy = loadingAction !== null
   const isLinked = state.linked
@@ -433,7 +477,9 @@ export default function GitHubSyncPanel() {
                   change.oldPath || ''
                 }:${change.path}`}
               >
-                <strong>{changeStatusLabel(change.status, change.scope)}</strong>
+                <strong>
+                  {changeStatusLabel(change.status, change.scope)}
+                </strong>
                 {change.oldPath ? (
                   <>
                     <code>{change.oldPath}</code>
