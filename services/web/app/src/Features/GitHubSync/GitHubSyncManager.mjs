@@ -23,6 +23,7 @@ import ProjectEntityHandler from '../Project/ProjectEntityHandler.mjs'
 import ProjectGetter from '../Project/ProjectGetter.mjs'
 import ProjectRootDocManager from '../Project/ProjectRootDocManager.mjs'
 import FileSystemImportManager from '../Uploads/FileSystemImportManager.mjs'
+import FileTypeManager from '../Uploads/FileTypeManager.mjs'
 import FolderStructureBuilder from '../Project/FolderStructureBuilder.mjs'
 import SafePath from '../Project/SafePath.mjs'
 import TpdsProjectFlusher from '../ThirdPartyDataStore/TpdsProjectFlusher.mjs'
@@ -263,7 +264,11 @@ async function pushToGitHub({
 
   await DocumentUpdaterHandler.promises.flushProjectToMongo(projectId)
   await replaceCheckoutWithProject(projectId, dir)
-  await git(['add', '-A'], { cwd: dir, token, proxyUrl: resolvedProxyUrl })
+  await git(['add', '-A', '--force'], {
+    cwd: dir,
+    token,
+    proxyUrl: resolvedProxyUrl,
+  })
   const changeSummary = await summarizeCachedChanges({
     dir,
     token,
@@ -404,7 +409,7 @@ async function summarizeProjectChangesAgainstCommit({
     })
     worktreeAdded = true
     await replaceCheckoutWithProject(projectId, worktreeDir)
-    await git(['add', '-A'], { cwd: worktreeDir, token, proxyUrl })
+    await git(['add', '-A', '--force'], { cwd: worktreeDir, token, proxyUrl })
     return await summarizeCachedChanges({
       dir: worktreeDir,
       token,
@@ -742,6 +747,7 @@ async function replaceCheckoutWithProject(projectId, dir) {
     await pipeline(stream, fs.createWriteStream(target))
   }
   await writeReviewMetadataFile(projectId, dir, docs)
+  await restoreUnimportedFiles(dir)
 }
 
 async function replaceProjectFromDirectory({ projectId, userId, sourceDir }) {
@@ -1417,6 +1423,30 @@ async function cleanupOldDocs(project, docs) {
         'failed to clean up old doc after github sync import',
       )
     }
+  }
+}
+
+async function restoreUnimportedFiles(dir) {
+  const tracked = await git(['ls-files', '-z'], { cwd: dir })
+  // Files excluded on import stay repository-owned; review metadata is rebuilt.
+  const unimportedPaths = tracked.stdout.split('\0').filter(projectPath => {
+    if (!projectPath || isReviewMetadataProjectPath(projectPath)) return false
+    const parts = projectPath.split('/')
+    return parts.some((_, index) =>
+      FileTypeManager.shouldIgnore(parts.slice(0, index + 1).join('/')),
+    )
+  })
+  const preservedPaths = []
+  for (const projectPath of unimportedPaths) {
+    if (!(await pathExists(path.join(dir, projectPath)))) {
+      preservedPaths.push(projectPath)
+    }
+  }
+  if (preservedPaths.length > 0) {
+    await git(
+      ['--literal-pathspecs', 'restore', '--worktree', '--', ...preservedPaths],
+      { cwd: dir },
+    )
   }
 }
 

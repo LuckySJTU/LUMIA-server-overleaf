@@ -18,6 +18,9 @@ export default defineConfig({
   esbuild: { jsx: 'automatic' },
   test: {
     environment: 'jsdom',
-    include: ['tools/github-sync/test/*.test.tsx'],
+    include: [
+      'tools/github-sync/test/*.test.tsx',
+      'tools/github-sync/test/worktree.test.mjs',
+    ],
   },
 })
