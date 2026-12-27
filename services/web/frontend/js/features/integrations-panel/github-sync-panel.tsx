@@ -8,9 +8,15 @@ import MaterialIcon from '@/shared/components/material-icon'
 import useAbortController from '@/shared/hooks/use-abort-controller'
 import { signalWithTimeout } from '@/utils/abort-signal'
 import { confirmGitHubSync } from './github-sync-confirmation.mjs'
+import { getGitHubAccount, type GitHubAccount } from './github-account'
+import GitHubTargetFields from './github-target-fields'
 
 type GitHubSyncState = {
   linked: boolean
+  target?: string
+  canManage?: boolean
+  canWrite?: boolean
+  account?: GitHubAccount | null
   remoteUrl?: string
   branch?: string
   lastSyncedCommit?: string
@@ -60,7 +66,16 @@ const SAVE_BEFORE_SYNC_TIMEOUT_MS = 15000
 
 const ERROR_MESSAGES: Record<string, string> = {
   github_sync_not_linked: '请先绑定 GitHub 仓库。',
-  github_token_required: '推送需要 GitHub token。',
+  github_token_required: '请先连接 GitHub 账号或输入 Token。',
+  github_app_config_invalid: '服务器 GitHub App 配置无效，请联系管理员。',
+  github_access_denied:
+    '无法访问仓库，请检查当前账号的仓库权限和 GitHub App 授权。',
+  github_reauthorize: 'GitHub 授权已失效，请在账号设置中重新授权。',
+  github_target_changed: '项目的仓库或分支已变更，请重新打开集成面板。',
+  github_push_rejected: 'GitHub 拒绝了推送，请检查分支保护规则或远端更新。',
+  github_git_failed: 'Git 同步失败，请检查仓库地址、分支和网络。',
+  github_unavailable: '暂时无法连接 GitHub，请稍后重试。',
+  github_rate_limit: 'GitHub 请求次数已达上限，请稍后重试。',
   invalid_branch: '分支名无效。',
   invalid_github_remote_url: '请输入有效的 GitHub 仓库地址。',
   invalid_proxy_url: '服务器 GitHub 代理配置无效，请联系管理员。',
@@ -78,6 +93,9 @@ export default function GitHubSyncPanel() {
   const [remoteUrl, setRemoteUrl] = useState('')
   const [branch, setBranch] = useState(DEFAULT_BRANCH)
   const [token, setToken] = useState('')
+  const [manual, setManual] = useState(false)
+  const [pickerVersion, setPickerVersion] = useState(0)
+  const refreshPickerOnFocus = useRef(false)
   const [force, setForce] = useState(false)
   const [loadingAction, setLoadingAction] = useState<string | null>(null)
   const [message, setMessage] = useState<string | null>(null)
@@ -89,6 +107,8 @@ export default function GitHubSyncPanel() {
   const autoStatusKeyRef = useRef<string | null>(null)
 
   const endpoint = `/project/${projectId}/github-sync`
+  const login = state.account?.login
+  const target = state.target
 
   const loadState = useCallback(async () => {
     setError(null)
@@ -103,6 +123,37 @@ export default function GitHubSyncPanel() {
       setError(errorMessage(error))
     })
   }, [loadState])
+
+  useEffect(() => {
+    if (!state.account || loadingAction) return
+    let active = true
+    function updateAccount() {
+      const returningFromGitHub = refreshPickerOnFocus.current
+      refreshPickerOnFocus.current = false
+      getGitHubAccount()
+        .then(account => {
+          if (!active || (!returningFromGitHub && account?.login === login))
+            return
+          setPickerVersion(version => version + 1)
+          setState(previous => ({ ...previous, account }))
+          setManual(false)
+          setToken('')
+          setForce(false)
+          setMessage(null)
+          setError(null)
+          setChanges([])
+          autoStatusKeyRef.current = null
+        })
+        .catch(() => {
+          if (active) setError('无法更新 GitHub 绑定状态。')
+        })
+    }
+    window.addEventListener('focus', updateAccount)
+    return () => {
+      active = false
+      window.removeEventListener('focus', updateAccount)
+    }
+  }, [login, loadingAction, state.account])
 
   useEffect(() => {
     return () => {
@@ -160,12 +211,12 @@ export default function GitHubSyncPanel() {
       }
       setMessage('正在检查 GitHub 状态...')
       return await postJSON<GitHubSyncStatusResult>(`${endpoint}/status`, {
-        body: { token: statusToken || undefined },
+        body: { target, token: statusToken || undefined },
         signal,
         swallowAbortError: false,
       })
     },
-    [endpoint, openDocs, signal],
+    [endpoint, openDocs, signal, target],
   )
 
   const runGitStatus = useCallback(
@@ -249,6 +300,10 @@ export default function GitHubSyncPanel() {
         },
       })
       setState(nextState)
+      setRemoteUrl(nextState.remoteUrl || '')
+      setBranch(nextState.branch || DEFAULT_BRANCH)
+      setForce(false)
+      setToken('')
       return '仓库已绑定。'
     })
   }, [branch, endpoint, remoteUrl, runAction])
@@ -259,10 +314,12 @@ export default function GitHubSyncPanel() {
     }
     void runAction('unlink', async () => {
       await deleteJSON(`${endpoint}/link`)
-      setState({ linked: false })
+      await loadState()
+      setToken('')
+      setForce(false)
       return '仓库绑定已解除。'
     })
-  }, [endpoint, runAction])
+  }, [endpoint, loadState, runAction])
 
   const handleStatus = useCallback(() => {
     runGitStatus(token)
@@ -276,6 +333,7 @@ export default function GitHubSyncPanel() {
       setMessage('正在从 GitHub 拉取...')
       const result = await postJSON<GitHubSyncResult>(`${endpoint}/pull`, {
         body: {
+          target,
           token: token || undefined,
         },
       })
@@ -289,7 +347,7 @@ export default function GitHubSyncPanel() {
         reloadAfterMs: result.reloadRequired === false ? undefined : 5000,
       }
     })
-  }, [confirmSync, endpoint, loadState, runAction, token])
+  }, [confirmSync, endpoint, loadState, runAction, target, token])
 
   const handlePush = useCallback(() => {
     void runAction('push', async () => {
@@ -305,7 +363,8 @@ export default function GitHubSyncPanel() {
       }
       const result = await postJSON<GitHubSyncResult>(`${endpoint}/push`, {
         body: {
-          token,
+          target,
+          token: token || undefined,
           force,
         },
       })
@@ -331,11 +390,13 @@ export default function GitHubSyncPanel() {
     openDocs,
     runAction,
     signal,
+    target,
     token,
   ])
 
   const isBusy = loadingAction !== null
   const isLinked = state.linked
+  const hasCredential = Boolean(token || (login && !manual))
 
   return (
     <section className="integrations-panel-sync" aria-label="GitHub sync">
@@ -345,88 +406,139 @@ export default function GitHubSyncPanel() {
         </div>
         <div>
           <h3>GitHub 同步</h3>
-          <p>把当前项目和指定 GitHub 仓库的一个分支同步。</p>
+          {state.account && (
+            <p>
+              {login && <strong>@{login} </strong>}
+              <a
+                href="/user/settings#github-sync"
+                target="_blank"
+                rel="noopener noreferrer"
+                onClick={() => {
+                  refreshPickerOnFocus.current = true
+                }}
+              >
+                {login ? '管理账号' : '连接 GitHub 账号'}
+              </a>
+            </p>
+          )}
         </div>
       </div>
 
-      <label className="integrations-panel-sync-field">
-        <span>仓库地址</span>
-        <input
-          className="form-control"
-          value={remoteUrl}
-          onChange={event => setRemoteUrl(event.target.value)}
-          placeholder="https://github.com/user/repo.git"
-          disabled={isBusy}
-        />
-      </label>
-
-      <label className="integrations-panel-sync-field">
-        <span>分支</span>
-        <input
-          className="form-control"
-          value={branch}
-          onChange={event => setBranch(event.target.value)}
-          placeholder={DEFAULT_BRANCH}
-          disabled={isBusy}
-        />
-      </label>
-
-      <div className="integrations-panel-sync-actions">
-        <OLButton
-          size="sm"
-          variant={isLinked ? 'secondary' : 'primary'}
-          onClick={handleLink}
-          isLoading={loadingAction === 'link'}
-          disabled={isBusy || !remoteUrl}
-          leadingIcon="link"
+      {state.canManage ? (
+        <details
+          key={target || 'new'}
+          open={!isLinked}
+          className="integrations-panel-sync-settings"
         >
-          {isLinked ? '更新绑定' : '绑定仓库'}
-        </OLButton>
-        {isLinked && (
-          <OLButton
-            size="sm"
-            variant="danger-ghost"
-            onClick={handleUnlink}
-            isLoading={loadingAction === 'unlink'}
+          <summary>{isLinked ? '更改仓库或分支' : '绑定 GitHub 仓库'}</summary>
+          <GitHubTargetFields
+            key={`${login}:${pickerVersion}`}
+            connected={Boolean(login)}
+            remoteUrl={remoteUrl}
+            branch={branch}
+            onChange={(url, nextBranch) => {
+              setRemoteUrl(url)
+              setBranch(nextBranch)
+            }}
             disabled={isBusy}
-            leadingIcon="link_off"
-          >
-            解除绑定
-          </OLButton>
-        )}
-      </div>
+          />
+          {login && (
+            <a
+              href={state.account?.installUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              onClick={() => {
+                refreshPickerOnFocus.current = true
+              }}
+            >
+              选择授权仓库
+            </a>
+          )}
+          <div className="integrations-panel-sync-actions">
+            <OLButton
+              size="sm"
+              variant={isLinked ? 'secondary' : 'primary'}
+              onClick={handleLink}
+              isLoading={loadingAction === 'link'}
+              disabled={isBusy || !remoteUrl}
+              leadingIcon="link"
+            >
+              {isLinked ? '更新绑定' : '绑定仓库'}
+            </OLButton>
+            {isLinked && (
+              <OLButton
+                size="sm"
+                variant="danger-ghost"
+                onClick={handleUnlink}
+                isLoading={loadingAction === 'unlink'}
+                disabled={isBusy}
+                leadingIcon="link_off"
+              >
+                解除绑定
+              </OLButton>
+            )}
+          </div>
+        </details>
+      ) : (
+        !isLinked &&
+        state.canManage === false && <p>项目所有者或管理员尚未绑定仓库。</p>
+      )}
 
       {isLinked && (
         <>
           <div className="integrations-panel-sync-status">
-            <span>当前绑定</span>
+            <span>
+              {state.remoteUrl
+                ?.replace('https://github.com/', '')
+                .replace(/\.git$/, '')}
+            </span>
             <strong>{state.branch || DEFAULT_BRANCH}</strong>
             {state.lastSyncedCommit && (
               <code>{shortCommit(state.lastSyncedCommit)}</code>
             )}
           </div>
 
-          <label className="integrations-panel-sync-field">
-            <span>GitHub token</span>
-            <input
-              className="form-control"
-              type="password"
-              value={token}
-              onChange={event => setToken(event.target.value)}
-              placeholder="只用于本次 pull/push，不会保存"
-              disabled={isBusy}
-            />
-          </label>
+          {login && (
+            <label className="integrations-panel-sync-check">
+              <input
+                type="checkbox"
+                checked={manual}
+                onChange={event => {
+                  setManual(event.target.checked)
+                  setToken('')
+                  setForce(false)
+                }}
+                disabled={isBusy}
+              />
+              <span>临时使用个人 Token</span>
+            </label>
+          )}
+          {(!login || manual) && (
+            <label className="integrations-panel-sync-field">
+              <span>GitHub token</span>
+              <input
+                className="form-control"
+                type="password"
+                autoComplete="off"
+                value={token}
+                onChange={event => setToken(event.target.value)}
+                placeholder="只用于本次 pull/push，不会保存"
+                disabled={isBusy}
+              />
+            </label>
+          )}
 
-          <label className="integrations-panel-sync-check">
-            <input
-              type="checkbox"
-              checked={force}
-              onChange={event => setForce(event.target.checked)}
-              disabled={isBusy}
-            />
-            <span>强制推送</span>
-          </label>
+          {state.canWrite && (
+            <label className="integrations-panel-sync-check">
+              <input
+                type="checkbox"
+                checked={force}
+                onChange={event => setForce(event.target.checked)}
+                disabled={isBusy || !hasCredential}
+              />
+              <span>强制推送</span>
+            </label>
+          )}
 
           <div className="integrations-panel-sync-actions">
             <OLButton
@@ -434,30 +546,34 @@ export default function GitHubSyncPanel() {
               variant="secondary"
               onClick={handleStatus}
               isLoading={loadingAction === 'status'}
-              disabled={isBusy}
+              disabled={isBusy || (manual && !token)}
               leadingIcon="fact_check"
             >
               检查状态
             </OLButton>
-            <OLButton
-              size="sm"
-              variant="secondary"
-              onClick={handlePull}
-              isLoading={loadingAction === 'pull'}
-              disabled={isBusy}
-              leadingIcon="cloud_download"
-            >
-              从 GitHub 拉取
-            </OLButton>
-            <OLButton
-              size="sm"
-              onClick={handlePush}
-              isLoading={loadingAction === 'push'}
-              disabled={isBusy || !token}
-              leadingIcon="cloud_upload"
-            >
-              推送到 GitHub
-            </OLButton>
+            {state.canWrite && (
+              <>
+                <OLButton
+                  size="sm"
+                  variant="secondary"
+                  onClick={handlePull}
+                  isLoading={loadingAction === 'pull'}
+                  disabled={isBusy || (manual && !token)}
+                  leadingIcon="cloud_download"
+                >
+                  从 GitHub 拉取
+                </OLButton>
+                <OLButton
+                  size="sm"
+                  onClick={handlePush}
+                  isLoading={loadingAction === 'push'}
+                  disabled={isBusy || !hasCredential}
+                  leadingIcon="cloud_upload"
+                >
+                  推送到 GitHub
+                </OLButton>
+              </>
+            )}
           </div>
         </>
       )}

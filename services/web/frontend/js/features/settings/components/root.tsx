@@ -8,6 +8,7 @@ import ManagedAccountAlert from './managed-account-alert'
 import PasswordSection from './password-section'
 import ExternalAccountSection from './external-account-section'
 import LinkingSection from './linking-section'
+import GitHubAccountSection from './github-account-section'
 import BetaProgramSection from './beta-program-section'
 import LabsProgramSection from './labs-program-section'
 import SessionsSection from './sessions-section'
@@ -72,6 +73,7 @@ function SettingsPageContent() {
           <SSOProvider>
             <LinkingSection />
           </SSOProvider>
+          {getMeta('ol-githubSyncEnabled') && <GitHubAccountSection />}
           {isOverleaf ? (
             <>
               <BetaProgramSection />

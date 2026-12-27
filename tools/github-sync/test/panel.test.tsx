@@ -7,6 +7,7 @@ import {
   waitFor,
 } from '@testing-library/react'
 import GitHubSyncPanel from '../../../services/web/frontend/js/features/integrations-panel/github-sync-panel'
+import GitHubAccountSection from '../../../services/web/frontend/js/features/settings/components/github-account-section'
 import type { GitHubSyncStatusResult } from '../../../services/web/frontend/js/features/integrations-panel/github-sync-panel'
 
 const mocks = vi.hoisted(() => ({
@@ -75,6 +76,8 @@ beforeEach(() => {
   vi.spyOn(window, 'confirm').mockReturnValue(false)
   mocks.getJSON.mockResolvedValue({
     linked: true,
+    canWrite: true,
+    canManage: true,
     remoteUrl: 'https://github.com/example/project.git',
     branch: 'main',
     lastSyncedCommit: 'base',
@@ -115,6 +118,152 @@ function didSync(action: string) {
     ([url]) => url === `${endpoint}/${action}`,
   )
 }
+
+const account = {
+  login: 'alice',
+  installUrl: 'https://github.com/apps/example/installations/new',
+}
+const linked = {
+  account,
+  linked: true,
+  canManage: false,
+  canWrite: true,
+  target: 'https://github.com/team/paper.git#main',
+  remoteUrl: 'https://github.com/team/paper.git',
+  branch: 'main',
+}
+
+describe('GitHub account and project roles', () => {
+  it('uses the session for an editor without sending credentials or offering project settings', async () => {
+    mocks.getJSON.mockResolvedValue(linked)
+    render(<GitHubSyncPanel />)
+    await screen.findByText(/当前项目与 GitHub 远端一致/)
+    expect(screen.getByText('@alice')).toBeTruthy()
+    expect(screen.queryByLabelText('GitHub token')).toBeNull()
+    expect(screen.queryByText('更新绑定')).toBeNull()
+    expect(screen.queryByText('解除绑定')).toBeNull()
+    fireEvent.click(screen.getByText('推送到 GitHub'))
+    await screen.findByText(/已推送到 GitHub/)
+    fireEvent.click(screen.getByText('从 GitHub 拉取'))
+    await screen.findByText(/已从 GitHub 拉取/)
+    for (const [, options] of mocks.postJSON.mock.calls) {
+      expect(JSON.stringify(options.body)).not.toContain('token')
+      expect(options.body.target).toBe(linked.target)
+    }
+  })
+
+  it('does not expose push or pull to a read-only project member', async () => {
+    mocks.getJSON.mockResolvedValue({ ...linked, canWrite: false })
+    render(<GitHubSyncPanel />)
+    await screen.findByText(/当前项目与 GitHub 远端一致/)
+    expect(screen.getByText('检查状态')).toBeTruthy()
+    expect(screen.queryByText('从 GitHub 拉取')).toBeNull()
+    expect(screen.queryByText('推送到 GitHub')).toBeNull()
+  })
+
+  it('keeps a manual token transient and requires explicit selection to use it', async () => {
+    mocks.getJSON.mockResolvedValue(linked)
+    render(<GitHubSyncPanel />)
+    await screen.findByText(/当前项目与 GitHub 远端一致/)
+    const toggle = screen.getByLabelText('临时使用个人 Token')
+    fireEvent.click(toggle)
+    expect(screen.getByText('推送到 GitHub')).toHaveProperty('disabled', true)
+    fireEvent.change(screen.getByLabelText('GitHub token'), {
+      target: { value: 'test' },
+    })
+    fireEvent.click(toggle)
+    fireEvent.click(toggle)
+    expect(screen.getByLabelText('GitHub token')).toHaveProperty('value', '')
+  })
+
+  it('refreshes the actor when returning from the account settings tab', async () => {
+    mocks.getJSON
+      .mockResolvedValueOnce({
+        ...linked,
+        account: { installUrl: account.installUrl },
+      })
+      .mockResolvedValue(account)
+    render(<GitHubSyncPanel />)
+    await screen.findByText(/当前项目与 GitHub 远端一致/)
+    expect(screen.getByText('连接 GitHub 账号').getAttribute('target')).toBe(
+      '_blank',
+    )
+    fireEvent.focus(window)
+    await screen.findByText('@alice')
+    await waitFor(() =>
+      expect(screen.getByText('推送到 GitHub')).toHaveProperty(
+        'disabled',
+        false,
+      ),
+    )
+  })
+
+  it('reloads installations on return from GitHub even with the same login', async () => {
+    mocks.getJSON
+      .mockResolvedValueOnce({
+        account,
+        linked: false,
+        canManage: true,
+        canWrite: true,
+      })
+      .mockResolvedValueOnce({ items: [] })
+      .mockResolvedValueOnce(account)
+      .mockResolvedValueOnce({ items: [{ name: 'team', id: 7 }] })
+    render(<GitHubSyncPanel />)
+    await screen.findByText('暂无可用个人账号或组织')
+    fireEvent.click(screen.getByText('选择授权仓库'))
+    fireEvent.focus(window)
+    expect(await screen.findByRole('option', { name: 'team' })).toBeTruthy()
+  })
+
+  it('lets owners choose an installation, repository and branch', async () => {
+    mocks.getJSON
+      .mockResolvedValueOnce({
+        account,
+        linked: false,
+        canManage: true,
+        canWrite: true,
+      })
+      .mockResolvedValueOnce({ items: [{ name: 'team', id: 7 }] })
+      .mockResolvedValueOnce({
+        items: [{ name: 'team/paper', defaultBranch: 'main' }],
+      })
+      .mockResolvedValueOnce({
+        items: [{ name: 'main' }, { name: 'paper-v2' }],
+      })
+    mocks.postJSON.mockResolvedValueOnce({
+      ...linked,
+      canManage: true,
+      branch: 'paper-v2',
+    })
+    render(<GitHubSyncPanel />)
+    for (const [label, value] of [
+      ['个人账号或组织', 'team'],
+      ['仓库', 'team/paper'],
+      ['分支', 'paper-v2'],
+    ]) {
+      await screen.findByRole('option', { name: value })
+      fireEvent.change(screen.getByLabelText(label), { target: { value } })
+    }
+    fireEvent.click(screen.getByText('绑定仓库'))
+    await screen.findByText('仓库已绑定。')
+    expect(mocks.postJSON).toHaveBeenCalledWith(`${endpoint}/link`, {
+      body: { remoteUrl: linked.remoteUrl, branch: 'paper-v2' },
+    })
+  })
+
+  it('disconnects the account without changing any project binding', async () => {
+    mocks.getJSON.mockResolvedValue(account)
+    mocks.deleteJSON.mockResolvedValue({ revoked: true })
+    vi.mocked(window.confirm).mockReturnValue(true)
+    render(<GitHubAccountSection />)
+    await screen.findByText('已连接 @alice')
+    fireEvent.click(screen.getByText('解除绑定'))
+    await screen.findByText('连接 GitHub')
+    expect(mocks.deleteJSON).toHaveBeenCalledWith('/github-sync/account')
+    expect(mocks.deleteJSON).toHaveBeenCalledOnce()
+  })
+})
 
 describe('GitHub sync confirmations', () => {
   it('uses fresh state for a pull and cancellation never replaces the project', async () => {

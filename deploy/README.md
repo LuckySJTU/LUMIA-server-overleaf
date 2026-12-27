@@ -33,7 +33,8 @@
    - Keep `GITHUB_SYNC_ENABLED=true` to expose the GitHub sync panel and API.
    - `GITHUB_SYNC_ROOT_DIR` controls the temporary git checkout location inside the container.
    - `GITHUB_SYNC_GIT_TIMEOUT_MS` controls the git command timeout.
-   - `GITHUB_SYNC_PROXY_URL` is used only by git commands running on the server. It is not sent to the browser or stored per project. If unset, the backend uses `http://192.168.102.101:7890`; set it to `none`, `off`, `false`, `direct`, or an empty value to disable the proxy.
+   - `GITHUB_SYNC_PROXY_URL` is used by Git and GitHub API/OAuth requests on the server. It is not sent to the browser or stored per project. If unset, the backend uses `http://192.168.102.101:7890`; set it to `none`, `off`, `false`, `direct`, or an empty value to disable the proxy. Use HTTP(S) or direct access for the GitHub App.
+   - To let users connect their GitHub accounts instead of entering personal tokens, configure the [optional GitHub App](#github-app).
    - Overleaf review comments and tracked changes are mirrored through the server-generated `.overleaf/review.json` file in the linked GitHub repository. Keep this metadata file in sync with text changes made outside Overleaf to preserve review anchors.
 8. Keep `OVERLEAF_MONGO_IMAGE=mongo:8.0`.
    - Current Overleaf startup checks require MongoDB 8.0 or newer.
@@ -52,6 +53,28 @@
 11. `OVERLEAF_PHUSION_BASEIMAGE_TAG` controls the parent image used by [server-ce/Dockerfile-base](/Users/yxwang/Documents/codex_lumia/LUMIA-server-overleaf/server-ce/Dockerfile-base).
    - Default is `phusion/baseimage:noble-1.0.2`.
    - If your Docker daemon's mirror rate-limits Docker Hub, point this to a locally loaded image tag or another reachable registry path.
+
+## GitHub App
+
+1. [Register a GitHub App](https://github.com/settings/apps/new) under the operator's personal account or an organization. Use a unique name and set Homepage URL to the public HTTPS origin from `OVERLEAF_SITE_URL`, including any nonstandard port.
+2. Set **Callback URL** to `<OVERLEAF_SITE_URL>/github-sync/oauth/callback` without a trailing slash. Keep **Expire user authorization tokens** enabled. Leave **Request user authorization (OAuth) during installation**, **Enable Device Flow**, and **Webhook → Active** unchecked. Leave Setup URL blank. Authorization starts in an authenticated Overleaf session, separately from installation.
+3. Set **Repository permissions → Contents** to **Read and write**. Leave **Metadata** read-only and other permissions unset. No Actions workflow permission is required for ordinary project files. Select **Any account** for users with their own repositories. Marketplace listing is not required.
+4. Copy the app slug (from `github.com/apps/<slug>`) and **Client ID** (not the numeric App ID). Generate a **Client secret**. This user-token flow does not use a GitHub App private key or a shared installation token.
+5. Set the following in the untracked server file `deploy/overleaf.lumia.env`. Generate the last value once using `openssl rand -base64 32`. Keep it stable across deployments, back it up securely outside MongoDB, and never commit real secrets. A lost or replaced key requires users to reconnect.
+
+   ```dotenv
+   GITHUB_SYNC_ENABLED=true
+   GITHUB_SYNC_APP_SLUG=<app-slug>
+   GITHUB_SYNC_CLIENT_ID=<client-id>
+   GITHUB_SYNC_CLIENT_SECRET=<client-secret>
+   GITHUB_SYNC_TOKEN_KEY=<base64-encoded-32-byte-key>
+   ```
+
+6. Once the updated service is running, the repository owner installs the app on **Only select repositories** via `https://github.com/apps/<slug>/installations/new`. An organization owner may need to approve it. Each collaborator connects their own GitHub account under **Account settings → GitHub 账号**. The browser needs access to the callback URL; the server needs outbound access to `github.com` and `api.github.com`.
+
+Owners and project administrators manage the shared repository and branch. Project readers can compare and project writers can pull or push, subject to their own GitHub access and the app installation. Branch protection still applies. Pulling makes the imported files visible to project members even without GitHub access. The app uses encrypted per-user credentials, refreshes expiring tokens on demand and does not grant access via the project owner's account.
+
+Disconnecting removes the local credentials and attempts to revoke that user's token without unlinking any projects or uninstalling the app. For manual mode leave the four app fields empty. An explicitly entered personal token overrides the connected identity for that request only; anonymous reads of public repositories remain available.
 
 ## Personal and operations support links
 

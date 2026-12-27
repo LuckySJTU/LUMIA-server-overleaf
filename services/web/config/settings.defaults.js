@@ -450,7 +450,13 @@ module.exports = {
       Path.join('/tmp', 'overleaf-github-sync'),
     gitTimeoutMs: intFromEnv('GITHUB_SYNC_GIT_TIMEOUT_MS', 2 * minutes),
     proxyUrl:
-      process.env.GITHUB_SYNC_PROXY_URL || 'http://192.168.102.101:7890',
+      process.env.GITHUB_SYNC_PROXY_URL ?? 'http://192.168.102.101:7890',
+    app: {
+      slug: process.env.GITHUB_SYNC_APP_SLUG,
+      clientId: process.env.GITHUB_SYNC_CLIENT_ID,
+      clientSecret: process.env.GITHUB_SYNC_CLIENT_SECRET,
+      tokenKey: process.env.GITHUB_SYNC_TOKEN_KEY,
+    },
   },
 
   userWatermark: {

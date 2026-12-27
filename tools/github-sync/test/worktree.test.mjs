@@ -49,7 +49,10 @@ beforeAll(async () => {
     db: {
       githubSyncProjectStates: {
         findOne: async () => state,
-        updateOne: async (_, update) => Object.assign(state, update.$set),
+        updateOne: async (_, update) => {
+          Object.assign(state, update.$set)
+          for (const key of Object.keys(update.$unset || {})) delete state[key]
+        },
       },
     },
   }))
@@ -174,6 +177,56 @@ it('still warns about an actual manuscript edit', async () => {
     { status: 'modified', path: 'main.tex' },
   ])
   expect(syncConfirmationMessage('pull', comparison)).not.toBeNull()
+})
+
+it('uses the linked GitHub identity without persisting the token in Git', async () => {
+  docs['/main.tex'] = document('Edited by Alice.\n')
+  await manager.pushToGitHub({
+    projectId: 'project',
+    token: 'test-user-token',
+    author: { login: 'alice', githubId: 23 },
+  })
+  expect(await git(remote, 'log', '-1', '--format=%an <%ae>')).toBe(
+    'alice <23+alice@users.noreply.github.com>',
+  )
+  const checkout = path.join(Settings.githubSync.rootDir, 'project')
+  expect(await git(checkout, 'config', '--local', '--list')).not.toContain(
+    'test-user-token',
+  )
+})
+
+it('does not use a cached checkout or interpret an inaccessible remote as a new branch', async () => {
+  await compare()
+  state.remoteUrl = path.join(directory, 'inaccessible.git')
+  await expect(compare()).rejects.toMatchObject({
+    message: 'github_git_failed',
+  })
+  await expect(push()).rejects.toMatchObject({ message: 'github_git_failed' })
+  await expect(manager.pushToGitHub({ projectId: 'project' })).rejects.toThrow(
+    'github_token_required',
+  )
+})
+
+it('clears the old checkout and sync base when switching repositories', async () => {
+  await compare()
+  const next = await manager.linkProject({
+    projectId: 'project',
+    remoteUrl: 'https://github.com/team/new',
+    branch: 'v2',
+  })
+  expect(next.target).toBe('https://github.com/team/new.git#v2')
+  expect(next.lastSyncedCommit).toBeUndefined()
+  await expect(
+    fs.stat(path.join(Settings.githubSync.rootDir, 'project')),
+  ).rejects.toHaveProperty('code', 'ENOENT')
+})
+
+it('still permits an authenticated first push to a new branch', async () => {
+  state.branch = 'publication'
+  docs['/main.tex'] = document('New branch.\n')
+  await expect(compare()).rejects.toThrow('remote_branch_not_found')
+  expect((await push()).status).toBe('pushed')
+  expect(await git(remote, 'show', 'publication:main.tex')).toBe('New branch.')
 })
 
 it('preserves repository-only files when pushing project edits', async () => {

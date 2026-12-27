@@ -27,15 +27,14 @@ import FileTypeManager from '../Uploads/FileTypeManager.mjs'
 import FolderStructureBuilder from '../Project/FolderStructureBuilder.mjs'
 import SafePath from '../Project/SafePath.mjs'
 import TpdsProjectFlusher from '../ThirdPartyDataStore/TpdsProjectFlusher.mjs'
+import { getProxyUrl, GitHubSyncError } from './GitHubSyncConfig.mjs'
 
 const execFile = promisify(childProcess.execFile)
 const { ObjectId } = mongodb
 
 const DEFAULT_BRANCH = 'main'
 const DEFAULT_TIMEOUT_MS = 2 * 60 * 1000
-const DEFAULT_PROXY_URL = 'http://192.168.102.101:7890'
 const GIT_SOURCE = 'github-sync'
-const DISABLED_PROXY_VALUES = new Set(['', 'none', 'off', 'false', 'direct'])
 const REVIEW_METADATA_GENERATOR = 'LUMIA Overleaf GitHub Sync'
 const REVIEW_METADATA_PATH = '.overleaf/review.json'
 const REVIEW_METADATA_SCHEMA_VERSION = 1
@@ -43,16 +42,7 @@ const MAX_CHANGE_SUMMARY_FILES = 100
 const MAX_REVIEW_MESSAGE_LENGTH = 10 * 1024
 const MAX_REVIEW_METADATA_BYTES = 5 * 1024 * 1024
 const GITHUB_REMOTE_RX =
-  /^(?:https:\/\/github\.com\/|git@github\.com:)([^/\s]+)\/([^/\s]+?)(?:\.git)?\/?$/
-
-class GitHubSyncError extends Error {
-  constructor(message, statusCode = 400, info = {}) {
-    super(message)
-    this.name = 'GitHubSyncError'
-    this.statusCode = statusCode
-    this.info = info
-  }
-}
+  /^(?:https:\/\/github\.com\/|git@github\.com:)([\w-]+)\/([\w.-]+?)(?:\.git)?\/?$/
 
 function getRootDir() {
   return (
@@ -69,22 +59,6 @@ function getGitTimeoutMs() {
   )
 }
 
-function getDefaultProxyUrl() {
-  if (
-    Settings.githubSync &&
-    Object.prototype.hasOwnProperty.call(Settings.githubSync, 'proxyUrl')
-  ) {
-    return Settings.githubSync.proxyUrl
-  }
-  if (
-    Object.prototype.hasOwnProperty.call(process.env, 'GITHUB_SYNC_PROXY_URL')
-  ) {
-    return process.env.GITHUB_SYNC_PROXY_URL
-  }
-
-  return DEFAULT_PROXY_URL
-}
-
 function projectIdString(projectId) {
   return projectId.toString()
 }
@@ -99,7 +73,10 @@ function checkoutDir(projectId) {
 
 function normalizeBranch(branch) {
   branch = branch || DEFAULT_BRANCH
-  if (!/^[A-Za-z0-9._/-]+$/.test(branch) || branch.includes('..')) {
+  if (
+    !/^[\p{L}\p{N}_][\p{L}\p{N}._/-]*$/u.test(branch) ||
+    branch.includes('..')
+  ) {
     throw new GitHubSyncError('invalid_branch')
   }
   return branch
@@ -107,36 +84,10 @@ function normalizeBranch(branch) {
 
 function normalizeRemoteUrl(remoteUrl) {
   const match = (remoteUrl || '').trim().match(GITHUB_REMOTE_RX)
-  if (!match) {
+  if (!match || ['.', '..'].includes(match[2])) {
     throw new GitHubSyncError('invalid_github_remote_url')
   }
   return `https://github.com/${match[1]}/${match[2]}.git`
-}
-
-function normalizeProxyUrl(proxyUrl) {
-  const value = (proxyUrl == null ? '' : String(proxyUrl)).trim()
-  if (DISABLED_PROXY_VALUES.has(value.toLowerCase())) {
-    return null
-  }
-
-  let parsed
-  try {
-    parsed = new URL(value)
-  } catch {
-    throw new GitHubSyncError('invalid_proxy_url')
-  }
-
-  if (!['http:', 'https:', 'socks4:', 'socks5:'].includes(parsed.protocol)) {
-    throw new GitHubSyncError('invalid_proxy_url')
-  }
-  if (!parsed.hostname) {
-    throw new GitHubSyncError('invalid_proxy_url')
-  }
-  return parsed.toString()
-}
-
-function getProxyUrl() {
-  return normalizeProxyUrl(getDefaultProxyUrl())
 }
 
 function assertTokenForWrite(token) {
@@ -151,6 +102,7 @@ function serializeState(state) {
   }
   return {
     linked: true,
+    target: `${state.remoteUrl}#${state.branch}`,
     remoteUrl: state.remoteUrl,
     branch: state.branch,
     lastSyncedCommit: state.lastSyncedCommit,
@@ -167,6 +119,7 @@ async function getState(projectId) {
 async function linkProject({ projectId, ownerId, remoteUrl, branch }) {
   const normalizedRemoteUrl = normalizeRemoteUrl(remoteUrl)
   const normalizedBranch = normalizeBranch(branch)
+  const previous = await getState(projectId)
   const now = new Date()
   const update = {
     $set: {
@@ -182,6 +135,22 @@ async function linkProject({ projectId, ownerId, remoteUrl, branch }) {
     $setOnInsert: {
       createdAt: now,
     },
+  }
+  if (
+    previous &&
+    (previous.remoteUrl !== normalizedRemoteUrl ||
+      previous.branch !== normalizedBranch)
+  ) {
+    await fs.promises.rm(checkoutDir(projectId), {
+      recursive: true,
+      force: true,
+    })
+    Object.assign(update.$unset, {
+      lastSyncedCommit: 1,
+      lastSyncedAt: 1,
+      lastPushedCommit: 1,
+      lastPulledCommit: 1,
+    })
   }
   await db.githubSyncProjectStates.updateOne(stateQuery(projectId), update, {
     upsert: true,
@@ -239,6 +208,7 @@ async function pushToGitHub({
   projectId,
   userId,
   token,
+  author,
   commitMessage,
   force,
 }) {
@@ -286,9 +256,11 @@ async function pushToGitHub({
   await git(
     [
       '-c',
-      'user.name=Overleaf GitHub Sync',
+      author ? `user.name=${author.login}` : 'user.name=Overleaf GitHub Sync',
       '-c',
-      'user.email=overleaf-github-sync@local',
+      author
+        ? `user.email=${author.githubId}+${author.login}@users.noreply.github.com`
+        : 'user.email=overleaf-github-sync@local',
       'commit',
       '-m',
       commitMessage || `Sync Overleaf project ${projectIdString(projectId)}`,
@@ -627,7 +599,10 @@ async function prepareCheckout(state, token, options = {}) {
       })
     ).stdout.trim()
   } catch (error) {
-    if (!options.allowMissingRemoteBranch) {
+    if (
+      !options.allowMissingRemoteBranch ||
+      error.message !== 'remote_branch_not_found'
+    ) {
       throw error
     }
     await git(['checkout', '-B', state.branch], {
@@ -647,6 +622,7 @@ async function cloneRepository(state, dir, token, proxyUrl) {
       cwd: getRootDir(),
     })
   } catch (error) {
+    if (error.message !== 'remote_branch_not_found') throw error
     await fs.promises.rm(dir, { recursive: true, force: true })
     await git(['clone', state.remoteUrl, dir], {
       token,
@@ -658,12 +634,16 @@ async function cloneRepository(state, dir, token, proxyUrl) {
 }
 
 async function git(args, { cwd, token, proxyUrl }) {
-  return await withAskPass(token, async env => {
+  const remote = ['clone', 'fetch', 'push'].includes(args[0])
+  return await withAskPass(remote ? token : undefined, async env => {
     try {
-      return await execFile('git', args, {
+      return await execFile('git', ['-c', 'credential.helper=', ...args], {
         cwd,
         env: {
-          ...process.env,
+          PATH: process.env.PATH,
+          LC_ALL: 'C',
+          GIT_CONFIG_GLOBAL: '/dev/null',
+          GIT_CONFIG_NOSYSTEM: '1',
           ...proxyEnv(proxyUrl),
           ...env,
           GIT_TERMINAL_PROMPT: '0',
@@ -672,11 +652,29 @@ async function git(args, { cwd, token, proxyUrl }) {
         maxBuffer: 10 * 1024 * 1024,
       })
     } catch (error) {
-      throw OError.tag(error, 'git command failed', {
-        args: args.map(arg => (arg === token ? '<redacted>' : arg)),
-        cwd,
-        stderr: error.stderr,
-      })
+      const stderr = error.stderr || ''
+      if (
+        ['clone', 'fetch'].includes(args[0]) &&
+        /couldn't find remote ref|Remote branch .* not found in upstream origin/i.test(
+          stderr,
+        )
+      ) {
+        throw new GitHubSyncError('remote_branch_not_found', 404)
+      }
+      if (
+        /Authentication failed|Repository not found|could not read Username|access .*denied|returned error: (401|403)|permission to .* denied/i.test(
+          stderr,
+        )
+      ) {
+        throw new GitHubSyncError('github_access_denied', 403)
+      }
+      if (
+        args[0] === 'push' &&
+        /rejected|protected branch|GH006|GH013/i.test(stderr)
+      ) {
+        throw new GitHubSyncError('github_push_rejected', 409)
+      }
+      throw new GitHubSyncError('github_git_failed', 502)
     }
   })
 }
@@ -1492,7 +1490,6 @@ async function pathExists(target) {
 }
 
 export default {
-  GitHubSyncError,
   getState: async projectId => serializeState(await getState(projectId)),
   compareWithGitHub,
   linkProject,

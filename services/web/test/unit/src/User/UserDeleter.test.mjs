@@ -183,6 +183,11 @@ describe('UserDeleter', function () {
       default: ctx.EmailHandler,
     }))
 
+    ctx.githubCredentials = { deleteOne: sinon.stub().resolves() }
+    vi.doMock('../../../../app/src/infrastructure/mongodb.mjs', () => ({
+      db: { githubSyncUserCredentials: ctx.githubCredentials },
+      ObjectId,
+    }))
     ctx.UserDeleter = (await import(modulePath)).default
   })
 
@@ -246,6 +251,9 @@ describe('UserDeleter', function () {
               ipAddress: ctx.ipAddress,
             })
             ctx.UserMock.verify()
+            expect(ctx.githubCredentials.deleteOne).to.have.been.calledWith({
+              _id: ctx.userId,
+            })
           })
 
           it('should delete all the projects of a user', async function (ctx) {

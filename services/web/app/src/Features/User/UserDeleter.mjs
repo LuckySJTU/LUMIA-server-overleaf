@@ -17,6 +17,7 @@ import Errors from '../Errors/Errors.js'
 import OnboardingDataCollectionManager from '../OnboardingDataCollection/OnboardingDataCollectionManager.mjs'
 import EmailHandler from '../Email/EmailHandler.mjs'
 import Features from '../../infrastructure/Features.mjs'
+import { db, ObjectId } from '../../infrastructure/mongodb.mjs'
 
 export default {
   deleteUser: callbackify(deleteUser),
@@ -87,6 +88,7 @@ async function deleteMongoUser(userId) {
     throw new Error('no user_id')
   }
 
+  await db.githubSyncUserCredentials.deleteOne({ _id: new ObjectId(userId) })
   await User.deleteOne({ _id: userId }).exec()
 }
 

@@ -21,6 +21,7 @@ export default defineConfig({
     include: [
       'tools/github-sync/test/*.test.tsx',
       'tools/github-sync/test/worktree.test.mjs',
+      'tools/github-sync/test/account.test.mjs',
     ],
   },
 })

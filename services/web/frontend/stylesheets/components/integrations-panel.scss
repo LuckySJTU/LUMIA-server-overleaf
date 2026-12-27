@@ -110,8 +110,23 @@
 
 .integrations-panel-sync {
   color: var(--integrations-panel-color);
+  overflow-wrap: anywhere;
   border-bottom: 1px solid var(--integrations-panel-card-border);
   padding: var(--spacing-04);
+}
+
+.integrations-panel-sync-settings {
+  margin-bottom: var(--spacing-03);
+  font-size: var(--font-size-01);
+
+  summary {
+    cursor: pointer;
+    margin-bottom: var(--spacing-02);
+  }
+
+  .integrations-panel-sync-actions {
+    margin-top: var(--spacing-02);
+  }
 }
 
 .integrations-panel-sync-header {

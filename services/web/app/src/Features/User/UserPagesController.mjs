@@ -246,6 +246,8 @@ async function settingsPage(req, res) {
     userRestrictions: Array.from(req.userRestrictions || []),
     currentManagedUserAdminEmail,
     gitBridgeEnabled: Settings.enableGitBridge,
+    githubSyncEnabled:
+      Features.hasFeature('github-sync') && Boolean(Settings.githubSync?.app?.clientId),
     isSaas: Features.hasFeature('saas'),
     memberOfSSOEnabledGroups,
     capabilities: [...req.capabilitySet],
