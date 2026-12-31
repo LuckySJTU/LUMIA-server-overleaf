@@ -2,6 +2,16 @@ import UserUpdater from '../User/UserUpdater.mjs'
 
 const POSTPONE_DURATION_MS = 24 * 60 * 60 * 1000 // 1 day
 
+// Only the first tab or device to record this release should open the modal.
+async function claimReleaseNotes(userId, key) {
+  const field = `completedTutorials.${key}`
+  const result = await UserUpdater.promises.updateUser(
+    { _id: userId, [field]: { $exists: false } },
+    { $set: { [field]: { state: 'completed', updatedAt: new Date() } } }
+  )
+  return result.modifiedCount === 1
+}
+
 /**
  * Change the tutorial state
  *
@@ -59,4 +69,4 @@ function getInactiveTutorials(user, tutorialKey) {
   return inactiveTutorials
 }
 
-export default { setTutorialState, getInactiveTutorials }
+export default { setTutorialState, getInactiveTutorials, claimReleaseNotes }

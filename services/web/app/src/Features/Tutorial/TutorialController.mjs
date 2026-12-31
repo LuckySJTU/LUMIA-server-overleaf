@@ -1,4 +1,5 @@
 import SessionManager from '../Authentication/SessionManager.mjs'
+import getReleaseNotes from './ReleaseNotes.mjs'
 import TutorialHandler from './TutorialHandler.mjs'
 import { expressify } from '@overleaf/promise-utils'
 
@@ -31,6 +32,17 @@ const VALID_KEYS = [
   'workbench-rail-popover',
   'themed-dashboard-intro',
 ]
+
+async function claimReleaseNotes(req, res) {
+  const notes = getReleaseNotes()
+  const userId = SessionManager.getLoggedInUserId(req.session)
+  res.set('Cache-Control', 'no-store')
+  if (!notes || notes.key !== req.params.releaseKey) {
+    return res.json({ notes: null })
+  }
+  const claimed = await TutorialHandler.claimReleaseNotes(userId, notes.key)
+  res.json({ notes: claimed ? notes : null })
+}
 
 async function completeTutorial(req, res, next) {
   const userId = SessionManager.getLoggedInUserId(req.session)
@@ -66,6 +78,7 @@ async function postponeTutorial(req, res, next) {
 }
 
 export default {
+  claimReleaseNotes: expressify(claimReleaseNotes),
   completeTutorial: expressify(completeTutorial),
   postponeTutorial: expressify(postponeTutorial),
 }

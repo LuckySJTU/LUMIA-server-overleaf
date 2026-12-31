@@ -76,6 +76,19 @@ Owners and project administrators manage the shared repository and branch. Proje
 
 Disconnecting removes the local credentials and attempts to revoke that user's token without unlinking any projects or uninstalling the app. For manual mode leave the four app fields empty. An explicitly entered personal token overrides the connected identity for that request only; anonymous reads of public repositories remain available.
 
+## Release announcements
+
+Edit `services/web/app/src/Features/Tutorial/ReleaseNotes.mjs` and deploy the
+updated web service. Set the eligibility condition, title, paragraphs, and an
+optional action with a site-relative link. Use a new `lumia-release-...` key
+(letters, digits and hyphens) for each announcement. Keep the key for copy
+edits, or return `null` to turn the announcement off.
+
+The next visible project list or editor page claims the current announcement
+once per signed-in account, across tabs and devices. The server records the
+claim in `completedTutorials` before returning the text. Only the current
+announcement is offered; older ones do not queue up.
+
 ## Personal and operations support links
 
 - `OVERLEAF_PERSONAL_WEBSITE_URL` defaults to `https://github.com/LuckySJTU`.

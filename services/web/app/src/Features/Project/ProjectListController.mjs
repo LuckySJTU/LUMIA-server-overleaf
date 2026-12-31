@@ -171,10 +171,8 @@ async function projectListPage(req, res, next) {
 
   const user = await User.findById(
     userId,
-    `email isAdmin emails features alphaProgram betaProgram lastPrimaryEmailCheck lastActive signUpDate ace refProviders${
-      isSaas
-        ? ' enrollment writefull completedTutorials aiFeatures aiErrorAssistant'
-        : ''
+    `email isAdmin emails features alphaProgram betaProgram lastPrimaryEmailCheck lastActive signUpDate ace refProviders completedTutorials${
+      isSaas ? ' enrollment writefull aiFeatures aiErrorAssistant' : ''
     }`
   )
 

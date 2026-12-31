@@ -8,6 +8,7 @@ import { fetchJson } from '@overleaf/fetch-utils'
 import contentDisposition from 'content-disposition'
 import Features from './Features.mjs'
 import SessionManager from '../Features/Authentication/SessionManager.mjs'
+import getReleaseNotes from '../Features/Tutorial/ReleaseNotes.mjs'
 import PackageVersions from './PackageVersions.js'
 import Modules from './Modules.mjs'
 import Errors from '../Features/Errors/Errors.js'
@@ -366,6 +367,9 @@ export default async function (webRouter, privateApiRouter, publicApiRouter) {
   webRouter.use(function (req, res, next) {
     res.locals.ExposedSettings = {
       isOverleaf: Settings.overleaf != null,
+      releaseNotesKey: SessionManager.isUserLoggedIn(req.session)
+        ? getReleaseNotes()?.key
+        : undefined,
       appName: Settings.appName,
       adminEmail: Settings.adminEmail,
       dropboxAppName:

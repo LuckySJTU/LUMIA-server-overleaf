@@ -22,6 +22,7 @@ import CookieBanner from '@/shared/components/cookie-banner'
 import useThemedPage from '@/shared/hooks/use-themed-page'
 import { UserSettingsProvider } from '@/shared/context/user-settings-context'
 import { TutorialProvider } from '@/shared/context/tutorial-context'
+import ReleaseNotesModal from '@/shared/components/release-notes-modal'
 
 function ProjectListRoot() {
   const { isReady } = useWaitForI18n()
@@ -95,20 +96,22 @@ function ProjectListPageContent() {
     return loadingComponent
   }
 
-  if (totalProjectsCount === 0) {
-    return (
-      <>
-        <DefaultPageContentWrapper>
-          <WelcomePageContent />
-        </DefaultPageContentWrapper>
-        <CookieBanner />
-      </>
-    )
-  }
   return (
-    <DsNavStyleProvider>
-      <ProjectListDsNav />
-    </DsNavStyleProvider>
+    <>
+      {totalProjectsCount === 0 ? (
+        <>
+          <DefaultPageContentWrapper>
+            <WelcomePageContent />
+          </DefaultPageContentWrapper>
+          <CookieBanner />
+        </>
+      ) : (
+        <DsNavStyleProvider>
+          <ProjectListDsNav />
+        </DsNavStyleProvider>
+      )}
+      <ReleaseNotesModal />
+    </>
   )
 }
 

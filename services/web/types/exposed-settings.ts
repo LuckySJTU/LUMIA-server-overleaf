@@ -7,6 +7,7 @@ type TemplateLink = {
 export type ExposedSettings = {
   adminEmail: string
   appName: string
+  releaseNotesKey?: string
   cookieDomain: string
   dropboxAppName: string
   emailConfirmationDisabled: boolean

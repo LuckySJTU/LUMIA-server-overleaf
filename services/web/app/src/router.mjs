@@ -514,6 +514,12 @@ async function initialize(webRouter, privateApiRouter, publicApiRouter) {
   )
 
   webRouter.post(
+    '/user/release-notes/:releaseKey/claim',
+    AuthenticationController.requireLogin(),
+    TutorialController.claimReleaseNotes
+  )
+
+  webRouter.post(
     '/tutorial/:tutorialKey/complete',
     AuthenticationController.requireLogin(),
     TutorialController.completeTutorial

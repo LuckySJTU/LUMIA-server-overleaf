@@ -11,6 +11,7 @@ import EditorSurvey from '../editor-survey'
 import { useFeatureFlag } from '@/shared/context/split-test-context'
 import { useStatusFavicon } from '@/features/ide-react/hooks/use-status-favicon'
 import useThemedPage from '@/shared/hooks/use-themed-page'
+import ReleaseNotesModal from '@/shared/components/release-notes-modal'
 
 import MainLayout from '@/features/ide-react/components/layout/main-layout'
 import SettingsModalNew from '@/features/settings/components/settings-modal'
@@ -35,6 +36,7 @@ export default function IdePage() {
       <MainLayout />
       <GlobalToasts />
       <UserWatermarkOverlay />
+      <ReleaseNotesModal />
       {showEditorSurvey && <EditorSurvey />}
     </GlobalAlertsProvider>
   )
